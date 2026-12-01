@@ -24,6 +24,7 @@ const { title } = Astro.props;
       <div class="nav-links">
         <a href="/">Home</a>
         <a href="/about">About</a>
+        <a href="/team">Team</a>
         <a href="/blog">Blog</a>
         <a href="https://virtbrain.samfv.systems" target="_blank" rel="noopener noreferrer">Demo</a>
       </div>
@@ -182,11 +183,17 @@ const { title } = Astro.props;
 
   @media (max-width: 640px) {
     .nav {
+      gap: 1rem;
       padding: 1.5rem;
     }
 
     .nav-links {
-      gap: 1.25rem;
+      flex-wrap: wrap;
+      gap: 0.5rem 1rem;
+    }
+
+    .theme-toggle {
+      flex-shrink: 0;
     }
   }
 </style>
