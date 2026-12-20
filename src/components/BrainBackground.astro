@@ -215,7 +215,7 @@ void main(){
       aim.y = Math.max(-1, Math.min(1, (e.beta - restY) / 20));
     }, { passive: true });
   }
-  let pairEl = null, pair = 0, firstEl = null, band0 = -1;
+  let pairEl = null, pair = 0, firstEl = null, navEl = null, band0 = -1;
   const probe = document.getElementById("brain-probe"), fadeEl = document.querySelector(".brain-fade");
   let needFore = false;   // the forecast movie is only stepped while its half is on screen   // the marked section comes after this script in the page, so it is looked up when first drawn
 
@@ -285,9 +285,11 @@ void main(){
       // only these two elements are touched while scrolling, so the rest of the page is not restyled
       if (shown !== band0) { band0 = shown; canvas.style.clipPath = "inset(0 0 " + Math.max(0, ch - shown) + "px 0)"; if (fadeEl) fadeEl.style.top = shown + "px"; }
       lie = ramp(0, 1, (sv - shown) / Math.max(1, sv - band));
-      const up = Math.min(cw / 0.92, sv * 0.56 / 1.42), flat = Math.min(cw / 1.12, band / 0.78) * 0.9;
+      navEl = navEl || document.querySelector(".nav");
+      const bar = navEl ? Math.max(0, navEl.getBoundingClientRect().bottom) : 56, clear = band - bar;   // the band's room below the menu bar
+      const up = Math.min(cw / 0.92, sv * 0.56 / 1.42), flat = Math.min(cw / 1.12, clear / 0.78) * 0.88;
       fit0 = (up + (flat - up) * lie) * dpr; zoom = 1; sx = 0;
-      const cy = sv * 0.6 + (band * 0.47 - sv * 0.6) * lie;   // centre of the brain, in CSS pixels from the top
+      const cy = sv * 0.6 + (bar + clear * 0.46 - sv * 0.6) * lie;   // centre of the brain, in CSS pixels from the top
       sy = 1 - 2 * cy / ch;
     }
 
