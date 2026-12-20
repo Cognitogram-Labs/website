@@ -130,7 +130,7 @@ void main(){
   gl_FragColor = vMode > 1.5 ? vec4(vCol, f * vAlpha) : vec4(vCol * f, 1.0);
 }`;
 
-  // Positions and activity are stored as grey PNG pictures, one byte per cell.
+  // Positions are stored as a grey PNG picture, one byte per value.
   // The file is unpacked here directly, not read back from a canvas: canvas read-back differs between browsers
   // (colour handling, and privacy modes in Firefox and others that add noise to it), and every byte must be exact.
   async function grey(url) {
@@ -170,28 +170,30 @@ void main(){
     return s;
   }
 
-  // One activity movie (the recording, or the forecast). Few cells are active at a time,
-  // so each step is kept as a short list of (cell, level) pairs instead of a full row.
-  function movie() { return { steps: [], glow: null, send: null, buffer: null, tmp: null }; }
+  // One activity movie (the recording, or the forecast). Few cells are active at a time, so each step is a short list
+  // of (cell, level) pairs, and only cells that are lit or still fading are touched each frame: no loop over all cells.
+  function movie() { return { steps: [], glow: null, send: null, buffer: null, tmp: null, on: null, list: null, n: 0 }; }
   async function load(m, name, meta) {
-    const per = meta.width * meta.rows;
     for (let c = 0; c * meta.chunk < meta.frames; c++) {
-      const g = await grey("/brain/" + name + c + ".png");
-      for (let t = 0; t < meta.chunk; t++) {
-        const row = g.subarray(t * per, t * per + N); let k = 0;
-        for (let i = 0; i < N; i++) if (row[i]) k++;
-        const idx = new Uint32Array(k), val = new Uint8Array(k); k = 0;
-        for (let i = 0; i < N; i++) if (row[i]) { idx[k] = i; val[k++] = row[i]; }
-        m.steps.push({ idx, val });
-      }
+      const packed = (await fetch("/brain/" + name + c + ".bin")).body.pipeThrough(new DecompressionStream("deflate"));
+      const buf = await new Response(packed).arrayBuffer(), counts = new Uint32Array(buf, 0, meta.chunk);
+      let total = 0; for (let t = 0; t < meta.chunk; t++) total += counts[t];
+      const idx = new Uint32Array(buf, meta.chunk * 4, total), val = new Uint8Array(buf, meta.chunk * 4 + total * 4, total);
+      for (let t = 0, o = 0; t < meta.chunk; o += counts[t++]) m.steps.push({ idx: idx.subarray(o, o + counts[t]), val: val.subarray(o, o + counts[t]) });
       if (still && c === 0 && m === rec) { clock = 12.4; advance(1 / RATE); draw(); }   // one lively frame, then nothing moves
     }
   }
-  // blend the two nearest steps of a movie, then let each cell fade
+  // blend the two nearest steps of a movie, then let each lit cell fade
   function play(m, t0, t1, f, edge, keep) {
-    const glow = m.glow, send = m.send, tmp = m.tmp;
-    for (const [s, w] of [[m.steps[t0], (1 - f) * edge / 255], [m.steps[t1], f * edge / 255]]) for (let j = 0; j < s.idx.length; j++) tmp[s.idx[j]] += s.val[j] * w;
-    for (let i = 0; i < N; i++) { const g = glow[i] * keep, v = tmp[i], x = v > g ? v : g; glow[i] = x; send[i] = x * 255; tmp[i] = 0; }
+    const glow = m.glow, send = m.send, tmp = m.tmp, on = m.on, list = m.list;
+    for (const [s, w] of [[m.steps[t0], (1 - f) * edge / 255], [m.steps[t1], f * edge / 255]]) {
+      const idx = s.idx, val = s.val;
+      for (let j = 0; j < idx.length; j++) { const i = idx[j]; if (!on[i]) { on[i] = 1; list[m.n++] = i; } tmp[i] += val[j] * w; }
+    }
+    for (let k = 0; k < m.n; k++) {
+      const i = list[k], g = glow[i] * keep, v = tmp[i], x = v > g ? v : g; tmp[i] = 0;
+      if (x < 0.004) { glow[i] = 0; send[i] = 0; on[i] = 0; list[k--] = list[--m.n]; } else { glow[i] = x; send[i] = x * 255; }
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, m.buffer); gl.bufferSubData(gl.ARRAY_BUFFER, 0, send);
   }
 
@@ -201,6 +203,18 @@ void main(){
   const aim = { x: 0, y: 0 }, lean = { x: 0, y: 0 };
   if (!still) addEventListener("pointermove", e => { if (e.pointerType === "mouse") { aim.x = e.clientX / innerWidth * 2 - 1; aim.y = e.clientY / innerHeight * 2 - 1; } });
   document.addEventListener("pointerleave", () => { aim.x = 0; aim.y = 0; });
+  // Phones: lean with the way the phone is tilted, but only where the browser reports tilt without asking.
+  // Browsers that would show a permission prompt (iPhones) are left alone, so the site never asks for anything.
+  if (!still && typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission !== "function") {
+    let restX = null, restY = null;   // how the phone is usually held; follows slowly, so a new grip becomes the new centre
+    addEventListener("deviceorientation", e => {
+      if (e.gamma == null || e.beta == null || innerWidth > 900) return;
+      if (restX === null) { restX = e.gamma; restY = e.beta; }
+      restX += (e.gamma - restX) * 0.01; restY += (e.beta - restY) * 0.01;
+      aim.x = Math.max(-1, Math.min(1, (e.gamma - restX) / 20));
+      aim.y = Math.max(-1, Math.min(1, (e.beta - restY) / 20));
+    }, { passive: true });
+  }
   let pairEl = null, pair = 0, firstEl = null, band0 = -1;
   const probe = document.getElementById("brain-probe"), fadeEl = document.querySelector(".brain-fade");
   let needFore = false;   // the forecast movie is only stepped while its half is on screen   // the marked section comes after this script in the page, so it is looked up when first drawn
@@ -227,11 +241,12 @@ void main(){
     };
     attr("aPos", pos, 3, gl.STATIC_DRAW, gl.FLOAT, false);
     attr("aBase", base, 1, gl.STATIC_DRAW, gl.FLOAT, false);
-    for (const m of [fore, rec]) { m.glow = new Float32Array(N); m.tmp = new Float32Array(N); m.send = new Uint8Array(N); m.buffer = attr("aAct", m.send, 1, gl.DYNAMIC_DRAW, gl.UNSIGNED_BYTE, true); }
+    for (const m of [fore, rec]) { m.glow = new Float32Array(N); m.tmp = new Float32Array(N); m.send = new Uint8Array(N); m.on = new Uint8Array(N); m.list = new Uint32Array(N); m.buffer = attr("aAct", m.send, 1, gl.DYNAMIC_DRAW, gl.UNSIGNED_BYTE, true); }
     actLoc = gl.getAttribLocation(prog, "aAct");
     gl.enable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
     canvas.classList.add("ready");
     wake();
+    if (typeof DecompressionStream !== "function") return;   // very old browsers: the brain shows without activity
     await load(rec, "activity", meta);    // the brain is already on screen while these arrive
     await load(fore, "predicted", meta);
   }
@@ -333,6 +348,6 @@ void main(){
   addEventListener("scroll", () => { if (N && !running) draw(); }, { passive: true });
   new MutationObserver(() => { if (N && !running) draw(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
-  start().catch(giveUp);
+  start().catch(() => { if (!canvas.classList.contains("ready")) giveUp(); });   // if only the activity fails to arrive, the brain stays
 })();
 </script>
