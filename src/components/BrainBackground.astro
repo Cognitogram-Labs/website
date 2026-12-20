@@ -92,7 +92,7 @@ const cellCount = brainMeta[0].cells.toLocaleString('en-US');
   // dark theme: cool points and ember activity, added as light.
   // light theme: blue-grey ink taken away from the paper, then orange activity painted over it so the two never mix into mud.
   const LOOKS = {
-    dark:  { ink: false, bg: [0.039, 0.039, 0.047], base: [0.42, 0.60, 0.95], baseAmt: 0.30, fireA: [1.0, 0.22, 0.04], fireB: [1.0, 0.50, 0.14], fireSize: 13 },
+    dark:  { ink: false, bg: [0, 0, 0], base: [0.42, 0.60, 0.95], baseAmt: 0.30, fireA: [1.0, 0.22, 0.04], fireB: [1.0, 0.50, 0.14], fireSize: 13 },
     light: { ink: true,  bg: [0.980, 0.980, 0.980], base: [0.62, 0.66, 0.74], baseAmt: 0.22, fireA: [0.98, 0.60, 0.22], fireB: [0.90, 0.30, 0.04], fireSize: 11 },
   };
   const look = () => LOOKS[document.documentElement.dataset.theme === "light" ? "light" : "dark"];
