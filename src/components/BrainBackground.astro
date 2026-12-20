@@ -1,0 +1,308 @@
+---
+// A larval zebrafish brain drawn behind the page: recorded cell positions as faint points,
+// with measured activity glowing over them. No controls.
+//  - wide screens: it stands to the right of the text and leans a little towards the mouse pointer
+//  - narrow screens: it stands under the headline, then scrolling lifts it into a band across the top where it lies on its side; it rocks gently
+//  - from the first to the last section marked data-brain="pair" it is split in two: recorded on the left, the model's forecast on the right
+// Follows the site theme, stands still for people who ask for reduced motion, and removes itself if WebGL is missing.
+// A small label under the brain says what it is and fades once the page is scrolled. Data lives in public/brain/.
+import brainMeta from '../../public/brain/meta.json';
+
+const cellCount = brainMeta[0].cells.toLocaleString('en-US');
+---
+
+<canvas id="brain-bg" aria-hidden="true"></canvas>
+<div class="brain-fade" aria-hidden="true"></div>
+<div class="brain-probe" id="brain-probe" aria-hidden="true"></div>
+<p class="brain-label" id="brain-label">Larval zebrafish brain<br />{cellCount} cells<br />activity recorded on our microscopy platform</p>
+<p class="brain-label" id="brain-label-a">Recorded</p>
+<p class="brain-label" id="brain-label-b">Predicted</p>
+
+<style>
+  #brain-bg {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: -1;
+    pointer-events: none;
+    visibility: hidden;
+  }
+  #brain-bg.ready { visibility: visible; }
+  .brain-label {
+    position: fixed;
+    z-index: 3;
+    transform: translateX(-50%);
+    text-align: center;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.6;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
+    pointer-events: none;
+    opacity: 0;
+  }
+  /* wide: keep the left of the window clear for text */
+  .brain-fade {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(90deg, var(--bg) 0%, var(--bg) 34%, transparent 60%);
+  }
+  /* narrow: the brain gets its own band across the top; the page scrolls beneath it and is never drawn over it */
+  @media (max-width: 900px) {
+    .brain-label {
+      font-size: 0.7rem;
+    }
+    #brain-bg {
+      z-index: 2;
+      clip-path: inset(0 0 calc(100% - var(--brain-h, 100%)) 0);
+    }
+    .brain-probe {
+      position: fixed;
+      top: 0;
+      width: 0;
+      height: 34svh;
+      visibility: hidden;
+    }
+    .brain-fade {
+      inset: var(--brain-h, 100%) 0 auto 0;
+      height: 1.5rem;
+      z-index: 2;
+      background: linear-gradient(var(--bg), transparent);
+    }
+  }
+</style>
+
+<script is:inline>
+(() => {
+  "use strict";
+  const canvas = document.getElementById("brain-bg");
+  const labels = ["brain-label", "brain-label-a", "brain-label-b"].map(id => document.getElementById(id));
+  const gl = canvas && canvas.getContext("webgl", { antialias: false, alpha: false, premultipliedAlpha: false });
+  const giveUp = () => { if (canvas) canvas.remove(); labels.forEach(l => l && l.remove()); };
+  if (!gl) { giveUp(); return; }
+
+  // dark theme: cool points and ember activity, added as light.
+  // light theme: blue-grey ink taken away from the paper, then orange activity painted over it so the two never mix into mud.
+  const LOOKS = {
+    dark:  { ink: false, bg: [0.039, 0.039, 0.047], base: [0.42, 0.60, 0.95], baseAmt: 0.30, fireA: [1.0, 0.22, 0.04], fireB: [1.0, 0.50, 0.14], fireSize: 13 },
+    light: { ink: true,  bg: [0.980, 0.980, 0.980], base: [0.62, 0.66, 0.74], baseAmt: 0.22, fireA: [0.98, 0.60, 0.22], fireB: [0.90, 0.30, 0.04], fireSize: 11 },
+  };
+  const look = () => LOOKS[document.documentElement.dataset.theme === "light" ? "light" : "dark"];
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const RATE = 5;          // activity steps per second in the data
+  const SPEED = 4;         // activity plays at four times real time
+  const SWAY = 0.35;       // radians the brain rocks to each side on narrow screens, once every 21 seconds
+  const FADE = 2.2;        // seconds an active cell takes to fade
+
+  const VS = `
+attribute vec3 aPos; attribute float aBase; attribute float aAct;
+uniform mat3 uRot; uniform vec2 uScale; uniform vec2 uShift; uniform float uPx, uFireSize, uBaseAmt, uMode, uTurn, uGain; uniform vec3 uBase, uFireA, uFireB;
+varying vec3 vCol; varying float vSoft; varying float vAlpha; varying float vMode;
+void main(){
+  vMode = uMode;
+  vec3 p = uRot * aPos;
+  float persp = 1.0 / (1.0 - p.z * 0.28);
+  vec2 q0 = vec2(p.x, -p.y), cs = vec2(cos(uTurn), sin(uTurn));
+  vec2 q = vec2(q0.x * cs.x - q0.y * cs.y, q0.x * cs.y + q0.y * cs.x);   // upright, or turned to lie on its side with the front to the left
+  gl_Position = vec4(q * uScale * persp + uShift, 0.0, 1.0);
+  float a = aAct * aAct * (3.0 - 2.0 * aAct);
+  gl_PointSize = uPx * persp * (2.2 * (0.7 + 0.6 * aBase) + uFireSize * sqrt(aAct));
+  float near = 0.75 + 0.5 * clamp(p.z + 0.5, 0.0, 1.0);
+  vec3 rest = uBase * uBaseAmt * (0.35 + aBase) * near, fire = mix(uFireA, uFireB, a);
+  vAlpha = 1.0; vSoft = aAct;
+  if (uMode < 0.5) vCol = (rest + fire * (0.25 * aAct + a) * 0.30) * uGain;                 // dark: everything adds
+  else if (uMode < 1.5) { vCol = rest * uGain; vSoft = 0.0; gl_PointSize = uPx * persp * 2.2 * (0.7 + 0.6 * aBase); }   // light, first pass: ink only
+  else { vCol = fire; vAlpha = min(1.0, 0.15 + 0.85 * a) * 0.55 * uGain; if (aAct < 0.02) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }   // light, second pass: active cells only
+}`;
+  const FS = `
+precision mediump float; varying vec3 vCol; varying float vSoft; varying float vAlpha; varying float vMode;
+void main(){
+  float r = length(gl_PointCoord - 0.5) * 2.0;
+  float f = mix(1.0 - smoothstep(0.35, 1.0, r), exp(-r * r * 3.5) * step(r, 1.0), clamp(vSoft * 3.0, 0.0, 1.0));
+  gl_FragColor = vMode > 1.5 ? vec4(vCol, f * vAlpha) : vec4(vCol * f, 1.0);
+}`;
+
+  // positions and activity are stored as grey PNG pictures, one byte per cell
+  async function grey(url) {
+    const blob = await (await fetch(url)).blob();
+    const bmp = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+    const c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height;
+    const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(bmp, 0, 0);
+    const d = x.getImageData(0, 0, bmp.width, bmp.height).data, out = new Uint8Array(bmp.width * bmp.height);
+    for (let i = 0; i < out.length; i++) out[i] = d[i * 4];
+    return out;
+  }
+  function shader(type, src) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+
+  // One activity movie (the recording, or the forecast). Few cells are active at a time,
+  // so each step is kept as a short list of (cell, level) pairs instead of a full row.
+  function movie() { return { steps: [], glow: null, send: null, buffer: null, tmp: null }; }
+  async function load(m, name, meta) {
+    const per = meta.width * meta.rows;
+    for (let c = 0; c * meta.chunk < meta.frames; c++) {
+      const g = await grey("/brain/" + name + c + ".png");
+      for (let t = 0; t < meta.chunk; t++) {
+        const row = g.subarray(t * per, t * per + N); let k = 0;
+        for (let i = 0; i < N; i++) if (row[i]) k++;
+        const idx = new Uint32Array(k), val = new Uint8Array(k); k = 0;
+        for (let i = 0; i < N; i++) if (row[i]) { idx[k] = i; val[k++] = row[i]; }
+        m.steps.push({ idx, val });
+      }
+      if (still && c === 0 && m === rec) { clock = 12.4; advance(1 / RATE); draw(); }   // one lively frame, then nothing moves
+    }
+  }
+  // blend the two nearest steps of a movie, then let each cell fade
+  function play(m, t0, t1, f, edge, keep) {
+    const glow = m.glow, send = m.send, tmp = m.tmp;
+    for (const [s, w] of [[m.steps[t0], (1 - f) * edge / 255], [m.steps[t1], f * edge / 255]]) for (let j = 0; j < s.idx.length; j++) tmp[s.idx[j]] += s.val[j] * w;
+    for (let i = 0; i < N; i++) { const g = glow[i] * keep, v = tmp[i], x = v > g ? v : g; glow[i] = x; send[i] = x * 255; tmp[i] = 0; }
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.buffer); gl.bufferSubData(gl.ARRAY_BUFFER, 0, send);
+  }
+
+  let N = 0, clock = 0, spin = 0, last = 0, running = false, actLoc = -1;
+  const rec = movie(), fore = movie(), U = {};
+  // the brain leans a few degrees towards the mouse pointer
+  const aim = { x: 0, y: 0 }, lean = { x: 0, y: 0 };
+  if (!still) addEventListener("pointermove", e => { if (e.pointerType === "mouse") { aim.x = e.clientX / innerWidth * 2 - 1; aim.y = e.clientY / innerHeight * 2 - 1; } });
+  document.addEventListener("pointerleave", () => { aim.x = 0; aim.y = 0; });
+  let pairEl = null, pair = 0, firstEl = null, band0 = -1;
+  const probe = document.getElementById("brain-probe");   // the marked section comes after this script in the page, so it is looked up when first drawn
+
+  async function start() {
+    const meta = (await (await fetch("/brain/meta.json")).json())[0];
+    N = meta.cells;
+    const per = meta.width * meta.rows, cells = await grey("/brain/cells.png");
+    const pos = new Float32Array(N * 3), base = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      for (let k = 0; k < 3; k++) pos[i * 3 + k] = (cells[k * per + i] * 256 + cells[(3 + k) * per + i]) / 65535 - 0.5;
+      base[i] = cells[6 * per + i] / 255;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+    for (const n of ["uRot", "uScale", "uShift", "uPx", "uFireSize", "uBaseAmt", "uBase", "uFireA", "uFireB", "uMode", "uTurn", "uGain"]) U[n] = gl.getUniformLocation(prog, n);
+    const attr = (name, data, size, usage, type, norm) => {
+      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, usage);
+      const l = gl.getAttribLocation(prog, name); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, size, type, norm, 0, 0);
+      return b;
+    };
+    attr("aPos", pos, 3, gl.STATIC_DRAW, gl.FLOAT, false);
+    attr("aBase", base, 1, gl.STATIC_DRAW, gl.FLOAT, false);
+    for (const m of [fore, rec]) { m.glow = new Float32Array(N); m.tmp = new Float32Array(N); m.send = new Uint8Array(N); m.buffer = attr("aAct", m.send, 1, gl.DYNAMIC_DRAW, gl.UNSIGNED_BYTE, true); }
+    actLoc = gl.getAttribLocation(prog, "aAct");
+    gl.enable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+    canvas.classList.add("ready");
+    wake();
+    await load(rec, "activity", meta);    // the brain is already on screen while these arrive
+    await load(fore, "predicted", meta);
+  }
+
+  function advance(dt) {
+    const ready = rec.steps.length;
+    if (ready < 2) return;
+    if (!still) clock = (clock + dt * SPEED * RATE) % ready;
+    const t0 = Math.floor(clock), t1 = (t0 + 1) % ready, f = clock - t0;
+    const edge = Math.min(1, Math.min(clock, ready - clock) / 3);   // soften the loop point
+    const keep = Math.exp(-dt * SPEED / FADE);
+    play(rec, t0, t1, f, edge, keep);
+    if (fore.steps.length > t1 && fore.steps.length > t0) play(fore, t0, t1, f, edge, keep);   // same moments, so the two sides stay in step
+  }
+
+  function draw() {
+    const dpr = Math.min(2, devicePixelRatio || 1), cw = canvas.clientWidth, ch = canvas.clientHeight, w = Math.round(cw * dpr), h = Math.round(ch * dpr);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, w, h);
+    const L = look(), wide = innerWidth > 900, vh = innerHeight;
+    const ramp = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+    // wide screens: the brain stands upright to the right of the text column and never under it.
+    // narrow screens: the canvas is only a band across the top, and the brain lies on its side inside it.
+    // narrow screens: on the first screen the brain stands upright under the headline; scrolling lifts it into a band
+    // across the top, where it lies on its side. The visible part of the canvas ends where the next section begins.
+    let fit0, zoom, sx, sy, lie = 0, shown = ch;
+    const textEdge = Math.min(w * 0.52, 660 * dpr), room = w - textEdge;
+    if (wide) {
+      fit0 = Math.min(w / 0.8, h / 1.42); zoom = Math.min(1.05, room * 0.9 / (0.62 * fit0)); sx = (textEdge + room / 2) / w * 2 - 1; sy = 0.02;
+      if (band0 !== -1) { band0 = -1; document.documentElement.style.removeProperty("--brain-h"); }
+    } else {
+      firstEl = firstEl || document.querySelector(".screen.first");
+      const band = probe ? probe.offsetHeight : ch * 0.34, end = firstEl ? firstEl.getBoundingClientRect().bottom : band;
+      shown = Math.max(band, Math.min(ch, end));
+      if (shown !== band0) { band0 = shown; document.documentElement.style.setProperty("--brain-h", shown + "px"); }
+      lie = ramp(0, 1, (ch - shown) / Math.max(1, ch - band));
+      const up = Math.min(cw / 0.92, ch * 0.56 / 1.42), flat = Math.min(cw / 1.12, band / 0.78) * 0.9;
+      fit0 = (up + (flat - up) * lie) * dpr; zoom = 1; sx = 0;
+      const cy = ch * 0.6 + (band * 0.47 - ch * 0.6) * lie;   // centre of the brain, in CSS pixels from the top
+      sy = 1 - 2 * cy / ch;
+    }
+
+    // how far the "pair" section is on screen, eased so nothing snaps
+    // the pair shows from the first marked section to the last, with no dip between them
+    if (!pairEl) { const all = document.querySelectorAll('[data-brain="pair"]'); if (all.length) pairEl = [all[0], all[all.length - 1]]; }
+    let want = 0;
+    if (pairEl && fore.steps.length) {
+      const from = pairEl[0].getBoundingClientRect().top + 0.3 * vh, to = pairEl[1].getBoundingClientRect().bottom - 0.3 * vh, mid = vh / 2;
+      want = 1 - ramp(0, 0.5, (mid < from ? from - mid : mid > to ? mid - to : 0) / vh);
+    }
+    pair = still ? want : pair + (want - pair) * 0.07;
+    // split: both halves shrink and move apart; the forecast fades in on the right
+    const small = wide ? Math.min(0.7, 0.92 * room / (1.4 * fit0 * zoom)) : 0.48, k = 1 - (1 - small) * pair, fit = fit0 * zoom * k;
+    const apart = (wide ? 0.7 * fit / w : 0.5) * pair;   // wide: the two stand close, just clear of each other
+
+    lean.x += (aim.x - lean.x) * 0.04; lean.y += (aim.y - lean.y) * 0.04;
+    const yaw = spin + lean.x * 0.55, tilt = 0.14 + lean.y * 0.32, c = Math.cos(yaw), s = Math.sin(yaw), ct = Math.cos(tilt), st = Math.sin(tilt);
+    gl.uniformMatrix3fv(U.uRot, false, [c, st * s, -ct * s, 0, ct, st, s, -st * c, ct * c]);
+    gl.uniform1f(U.uTurn, lie * Math.PI / 2);
+    gl.uniform2f(U.uScale, 2 * fit / w, 2 * fit / h);
+    gl.uniform1f(U.uPx, fit / 620 * (0.6 + 0.4 * k) / k); gl.uniform1f(U.uFireSize, L.fireSize); gl.uniform1f(U.uBaseAmt, L.baseAmt);
+    gl.uniform3fv(U.uBase, L.base); gl.uniform3fv(U.uFireA, L.fireA); gl.uniform3fv(U.uFireB, L.fireB);
+    gl.clearColor(L.bg[0], L.bg[1], L.bg[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    const one = (m, x, gain) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, m.buffer); gl.vertexAttribPointer(actLoc, 1, gl.UNSIGNED_BYTE, true, 0, 0);
+      gl.uniform2f(U.uShift, x, sy); gl.uniform1f(U.uGain, gain);
+      if (!L.ink) { gl.uniform1f(U.uMode, 0); gl.blendFunc(gl.ONE, gl.ONE); gl.drawArrays(gl.POINTS, 0, N); return; }
+      gl.uniform1f(U.uMode, 1); gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_COLOR); gl.drawArrays(gl.POINTS, 0, N);
+      gl.uniform1f(U.uMode, 2); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.drawArrays(gl.POINTS, 0, N);
+    };
+    one(rec, sx - apart, 1);
+    if (pair > 0.01) one(fore, sx + apart, pair);
+
+    // labels: one under the single brain, gone after a third of a screen of scrolling; one under each half of the pair
+    const below = (ch * (0.5 - sy * 0.5)) + (wide ? 0.5 : 0.72 - 0.39 * lie) * fit / dpr + 6, top = Math.round(Math.min(wide ? vh - 68 : shown - (pair > 0.5 ? 24 : 60), below)) + "px";
+    const put = (el, x, o) => { if (!el) return; const left = Math.round((x * 0.5 + 0.5) * cw) + "px", op = String(Math.round(o * 100) / 100);
+      if (el.style.left !== left) el.style.left = left; if (el.style.top !== top) el.style.top = top; if (el.style.opacity !== op) el.style.opacity = op; };
+    put(labels[0], sx, Math.max(0, 1 - scrollY / (vh * 0.3)) * (1 - pair));
+    put(labels[1], sx - apart, pair); put(labels[2], sx + apart, pair);
+  }
+
+  function frame(now) {
+    if (!running) return;
+    const dt = Math.min(0.05, (now - last) / 1000 || 0); last = now;
+    // wide screens: the brain faces the viewer and only leans with the mouse. narrow screens: it rocks gently from side to side.
+    spin = innerWidth > 900 ? 0 : SWAY * Math.sin(now / 1000 * 0.3);
+    advance(dt); draw();
+    requestAnimationFrame(frame);
+  }
+  function wake() {
+    if (!N) return;
+    if (still || document.hidden) { draw(); return; }
+    if (!running) { running = true; last = performance.now(); requestAnimationFrame(frame); }
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) running = false; else wake(); });
+  addEventListener("resize", () => { if (N && !running) draw(); });
+  addEventListener("scroll", () => { if (N && !running) draw(); }, { passive: true });
+  new MutationObserver(() => { if (N && !running) draw(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+  start().catch(giveUp);
+})();
+</script>
