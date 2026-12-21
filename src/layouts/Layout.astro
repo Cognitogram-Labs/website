@@ -166,6 +166,13 @@ const { title, wide = false } = Astro.props;
     text-size-adjust: 100%;
   }
 
+  /* wider screens get everything a quarter larger */
+  @media (min-width: 901px) {
+    html {
+      font-size: 125%;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     html {
       scroll-behavior: auto;
